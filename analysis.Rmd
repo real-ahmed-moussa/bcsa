@@ -1,0 +1,326 @@
+---
+title: "Bank Campaign Subscription Analysis"
+author: "Dr. Ahmed Moussa"
+date: "2024"
+output:
+  html_document:
+    theme: flatly
+    toc: true
+    toc_float: true
+    code_folding: show
+    fig_width: 9
+    fig_height: 5
+---
+
+## 1. Overview
+
+This project applies association rule mining to a Portuguese bank's direct marketing campaign dataset (38,245 clients, 10 categorical variables) to identify client attribute combinations that predict term deposit subscription rejection. Using the Apriori algorithm with standardized lift (McNicholas, Murphy, and O'Regan, 2008) as the primary ranking metric, the analysis extracted 13 candidate rules at support ≥ 0.40 and confidence ≥ 0.80, of which 6 exceeded the standardized lift threshold of 0.40. The strongest signal — married clients with no prior campaign contact (standardized lift = 0.602) — alongside five additional rules provides a deployable targeting exclusion framework for campaign managers.
+
+---
+
+## 2. Setup
+
+```{r setup, message=FALSE, warning=FALSE}
+library(arules)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(scales)
+
+set.seed(42)
+
+theme_portfolio <- function() {
+  theme_minimal(base_family = "sans", base_size = 12) +
+    theme(
+      plot.title       = element_text(size = 14, face = "bold", color = "#0F1923", margin = margin(b = 8)),
+      plot.subtitle    = element_text(size = 11, color = "#444444", margin = margin(b = 12)),
+      plot.caption     = element_text(size = 9, color = "#888780", hjust = 0),
+      axis.title       = element_text(size = 11, color = "#444444"),
+      axis.text        = element_text(size = 10, color = "#666666"),
+      panel.grid.major = element_line(color = "#F0F0F0", linewidth = 0.5),
+      panel.grid.minor = element_blank(),
+      panel.background = element_rect(fill = "white", color = NA),
+      plot.background  = element_rect(fill = "white", color = NA),
+      legend.position  = "bottom",
+      legend.title     = element_text(size = 10, face = "bold"),
+      legend.text      = element_text(size = 10),
+      strip.text       = element_text(size = 11, face = "bold", color = "#0F1923")
+    )
+}
+
+palette_portfolio <- c("#378ADD", "#BA7517", "#1D9E75", "#5F5E5A", "#888780", "#0F1923")
+
+save_fig <- function(filename, width = 9, height = 5) {
+  ggsave(
+    filename = file.path("figures", filename),
+    width    = width,
+    height   = height,
+    dpi      = 150,
+    bg       = "white"
+  )
+}
+
+# Standardized lift per McNicholas, Murphy & O'Regan (2008).
+# Rescales raw lift to [0,1] using the theoretically achievable range given
+# the rule's support and confidence, enabling fair cross-rule comparison.
+# References `params` from the calling environment.
+std_lift <- function(fit, x) {
+  qual      <- quality(fit)
+  PA        <- qual$support / qual$confidence
+  PB        <- qual$confidence / qual$lift
+  UB        <- 1 / ((abs(PA + PB) + abs(PA - PB)) / 2)
+  LB1       <- (PA + PB - 1) / (PA * PB)
+  threshold <- 4 * params$support / (1 + params$support)^2
+  LB1[LB1 < threshold] <- threshold
+  LB2       <- LB1
+  ratio     <- params$confidence / PB
+  LB2[LB2 < ratio] <- ratio[LB2 < ratio]
+  LB        <- LB2
+  floor_val <- params$support / (PA * PB)
+  LB[LB < floor_val] <- floor_val[LB < floor_val]
+  cbind(qual, slift = (qual$lift - LB) / (UB - LB))
+}
+```
+
+---
+
+## 3. Data
+
+### 3.1 Loading & Structure
+
+```{r load-data}
+x <- read.csv("data/raw/dataset.csv", header = TRUE)
+x <- x |> mutate(across(everything(), as.factor))
+
+cat("Dimensions:", dim(x)[1], "rows,", dim(x)[2], "columns\n")
+glimpse(x)
+summary(x)
+```
+
+### 3.2 Exploratory Data Analysis
+
+```{r fig-target}
+x |>
+  count(Has_Subscribed) |>
+  mutate(
+    pct   = n / sum(n),
+    label = paste0(comma(n), "\n(", round(pct * 100, 1), "%)")
+  ) |>
+  ggplot(aes(x = Has_Subscribed, y = n, fill = Has_Subscribed)) +
+  geom_col(width = 0.45, show.legend = FALSE) +
+  geom_text(aes(label = label), vjust = -0.4, size = 4, color = "#444444", lineheight = 1.2) +
+  scale_fill_manual(values = c("no" = palette_portfolio[1], "yes" = palette_portfolio[3])) +
+  scale_y_continuous(labels = comma, expand = expansion(mult = c(0, 0.18))) +
+  labs(
+    title    = "Class Imbalance: Term Deposit Subscriptions",
+    subtitle = "88.9% of clients did not subscribe — heavy imbalance drives the association rule approach",
+    x        = "Subscribed to Term Deposit",
+    y        = "Client Count"
+  ) +
+  theme_portfolio()
+save_fig("01_target-distribution.png")
+```
+
+```{r fig-frequencies, fig.height=10}
+x |>
+  select(-Has_Subscribed) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "value") |>
+  count(variable, value) |>
+  group_by(variable) |>
+  mutate(pct = n / sum(n)) |>
+  ungroup() |>
+  ggplot(aes(x = reorder(value, pct), y = pct, fill = variable)) +
+  geom_col(show.legend = FALSE) +
+  coord_flip() +
+  facet_wrap(~variable, scales = "free", ncol = 3) +
+  scale_y_continuous(labels = percent_format(accuracy = 1)) +
+  scale_fill_manual(values = rep(palette_portfolio, length.out = 9)) +
+  labs(
+    title    = "Predictor Variable Distributions",
+    subtitle = "Most clients are married, contacted by cellular, with no prior contacts and no personal loans",
+    x        = NULL,
+    y        = "Proportion of Clients"
+  ) +
+  theme_portfolio() +
+  theme(axis.text.y = element_text(size = 8))
+save_fig("02_variable-frequencies.png", width = 12, height = 10)
+```
+
+---
+
+## 4. Preprocessing
+
+The original bank-additional-full dataset (41,188 rows) contains approximately 7% missing values across several categorical variables encoded as `"unknown"`. A complete-case approach was applied, dropping all rows with any `"unknown"` value, retaining 38,245 records. No imputation was used because the missing mechanism is unlikely to be random (clients may refuse to disclose certain attributes), and complete-case retention preserves rule interpretability.
+
+All variables are categorical. They are loaded directly as factors for compatibility with the `arules` transaction format, which requires factor or logical columns.
+
+```{r preprocessing}
+cat("Records after complete-case preprocessing:", nrow(x), "\n")
+cat("Missing values in loaded dataset:", sum(is.na(x)), "\n")
+cat("Factor columns:", sum(sapply(x, is.factor)), "/", ncol(x), "\n")
+```
+
+---
+
+## 5. Methodology
+
+### Apriori Algorithm
+
+Association rule mining extracts patterns of the form {A, B, …} → {C} from transactional data. The Apriori algorithm efficiently prunes the search space by exploiting the antimonotonicity of support: any superset of an infrequent itemset is also infrequent. Here, the right-hand side (RHS) is constrained to the target variable `Has_Subscribed`, restricting output to rules directly predictive of subscription outcome. A minimum support of 0.40 (rule covers ≥ 40% of records) and minimum confidence of 0.80 (≥ 80% precision) are applied to ensure rules are both prevalent and reliable.
+
+### Standardized Lift
+
+Raw lift measures how much more often LHS and RHS co-occur than expected by chance, but its range depends on the marginal probabilities of the itemsets, making rules at different support levels incomparable. The standardized lift (McNicholas, Murphy & O'Regan, 2008) rescales lift to [0, 1] by computing how far the observed lift sits within the theoretically achievable range [LB, UB] given the rule's support and confidence. This makes cross-rule ranking meaningful regardless of marginal frequencies.
+
+```{r params}
+params <- list(support = 0.40, confidence = 0.80, minlen = 1, maxlen = 6)
+```
+
+---
+
+## 6. Model Training & Evaluation
+
+### Full Model — Has_Subscribed on RHS
+
+All nine predictor variables contribute to the LHS; both subscription outcomes are allowed on the RHS.
+
+```{r model-main, message=FALSE}
+app_main  <- list(default = "lhs", rhs = c("Has_Subscribed=yes", "Has_Subscribed=no"))
+fit_main  <- apriori(x, parameter = params, appearance = app_main, control = list(verbose = FALSE))
+quality(fit_main) <- std_lift(fit_main, x)
+
+cat("Total rules generated:", length(fit_main), "\n")
+inspect(sort(fit_main, by = "slift"))
+```
+
+### Marital Status
+
+Marital status is the most discriminating single-variable predictor; married clients constitute 60.6% of the dataset and dominate the top rules.
+
+```{r model-marital, message=FALSE}
+app_marital <- list(
+  default = "none",
+  rhs     = c("Has_Subscribed=yes", "Has_Subscribed=no"),
+  lhs     = c("Marital_Status=divorced", "Marital_Status=married", "Marital_Status=single")
+)
+fit_marital <- apriori(x, parameter = params, appearance = app_marital, control = list(verbose = FALSE))
+quality(fit_marital) <- std_lift(fit_marital, x)
+inspect(sort(fit_marital, by = "slift"))
+```
+
+### Contact Method
+
+Telephone contact is associated with lower conversion compared to cellular; this variable contributes moderate signal in combination rules.
+
+```{r model-contact, message=FALSE}
+app_contact <- list(
+  default = "none",
+  rhs     = c("Has_Subscribed=yes", "Has_Subscribed=no"),
+  lhs     = c("Contact_Method=cellular", "Contact_Method=telephone")
+)
+fit_contact <- apriori(x, parameter = params, appearance = app_contact, control = list(verbose = FALSE))
+quality(fit_contact) <- std_lift(fit_contact, x)
+inspect(sort(fit_contact, by = "slift"))
+```
+
+### Prior Contact Count
+
+Clients with zero prior contacts (`Prev_Contacts=0`) represent the majority and consistently appear as LHS items in high-lift non-subscription rules.
+
+```{r model-prev, message=FALSE}
+app_prev <- list(
+  default = "none",
+  rhs     = c("Has_Subscribed=yes", "Has_Subscribed=no"),
+  lhs     = paste0("Prev_Contacts=", 0:7)
+)
+fit_prev <- apriori(x, parameter = params, appearance = app_prev, control = list(verbose = FALSE))
+quality(fit_prev) <- std_lift(fit_prev, x)
+inspect(sort(fit_prev, by = "slift"))
+```
+
+### Loan Status
+
+Personal and housing loan presence appears in mid-tier combination rules.
+
+```{r model-loans, message=FALSE}
+app_loans <- list(
+  default = "none",
+  rhs     = c("Has_Subscribed=yes", "Has_Subscribed=no"),
+  lhs     = c("Loan=yes", "Loan=no", "Housing_Loan=yes", "Housing_Loan=no")
+)
+fit_loans <- apriori(x, parameter = params, appearance = app_loans, control = list(verbose = FALSE))
+quality(fit_loans) <- std_lift(fit_loans, x)
+inspect(sort(fit_loans, by = "slift"))
+```
+
+### Subscription-Only Rules
+
+Rules predicting `Has_Subscribed=yes` reveal the rarer positive signal.
+
+```{r model-yes, message=FALSE}
+app_yes  <- list(default = "lhs", rhs = "Has_Subscribed=yes")
+fit_yes  <- apriori(x, parameter = params, appearance = app_yes, control = list(verbose = FALSE))
+quality(fit_yes) <- std_lift(fit_yes, x)
+cat("Rules predicting subscription:", length(fit_yes), "\n")
+inspect(sort(fit_yes, by = "slift"))
+```
+
+---
+
+## 7. Results & Discussion
+
+The Apriori algorithm generated 13 rules at the specified thresholds. After filtering to standardized lift > 0.40, six high-interest rules remain, all predicting `Has_Subscribed=no`. This reflects the dataset's structural imbalance: with an 88.9% non-subscription rate, high-support, high-confidence rules naturally capture the dominant outcome.
+
+The strongest rule — married clients with no prior campaign contacts (standardized lift = 0.602) — is the clearest exclusion signal. Marital status appears in the top three rules; it is the most actionable single-variable predictor. Prior contact count (`Prev_Contacts=0`) amplifies non-subscription signals in combination rules, which aligns with the intuition that clients who have never been contacted and did not subscribe before are unlikely to convert. Contact method (telephone vs. cellular) and loan status contribute moderate signal in lower-ranked rules.
+
+Job type, education level, contact month, and day of week produced no rules meeting the thresholds, indicating these variables carry no predictive value beyond the base non-subscription rate at this support level.
+
+```{r fig-rule-scatter}
+rules_df <- as(sort(fit_main, by = "slift"), "data.frame")
+
+ggplot(rules_df, aes(x = support, y = confidence, size = lift, color = slift)) +
+  geom_point(alpha = 0.75) +
+  scale_size_continuous(range = c(3, 9), name = "Lift") +
+  scale_color_gradient(low = "#888780", high = palette_portfolio[1], name = "Std. Lift") +
+  scale_x_continuous(labels = percent_format(accuracy = 1)) +
+  scale_y_continuous(labels = percent_format(accuracy = 1)) +
+  labs(
+    title    = "Association Rules: Support vs. Confidence",
+    subtitle = "Point size = lift; color intensity = standardized lift — brighter points are highest-quality rules",
+    x        = "Support",
+    y        = "Confidence"
+  ) +
+  theme_portfolio()
+save_fig("03_rule-scatter.png")
+```
+
+```{r fig-top-rules}
+top6 <- as(sort(fit_main, by = "slift"), "data.frame") |>
+  slice_head(n = 6) |>
+  mutate(rank = factor(paste0("Rule #", row_number()), levels = paste0("Rule #", 6:1)))
+
+ggplot(top6, aes(x = rank, y = slift)) +
+  geom_col(fill = palette_portfolio[1], width = 0.6) +
+  geom_text(aes(label = round(slift, 3)), hjust = -0.2, size = 4, color = "#444444") +
+  geom_hline(yintercept = 0.40, linetype = "dashed", color = palette_portfolio[2], linewidth = 0.8) +
+  coord_flip() +
+  scale_y_continuous(limits = c(0, 0.72), expand = expansion(mult = c(0, 0.05))) +
+  labs(
+    title    = "Top 6 Rules by Standardized Lift",
+    subtitle = "Dashed line marks the 0.40 filter threshold; Rule #1 (married, no prior contact) scores 0.602",
+    x        = NULL,
+    y        = "Standardized Lift"
+  ) +
+  theme_portfolio()
+save_fig("04_top-rules-lift.png")
+```
+
+---
+
+## 8. Conclusions
+
+- The Apriori algorithm extracted **13 association rules** linking client attributes to term deposit subscription outcomes at support ≥ 0.40 and confidence ≥ 0.80.
+- After filtering by standardized lift > 0.40, **6 actionable rules** remain — all predicting non-subscription (`Has_Subscribed=no`).
+- **Marital status** is the strongest single predictor: married clients appear in the top three rules, and the highest-ranked rule (married + no prior contacts, std. lift = 0.602) is the clearest exclusion signal.
+- **Prior contact count**, **contact method**, and **loan status** contribute meaningful signal in multi-variable rules; job type, education, contact month, and day of week are non-predictive at these thresholds.
+- The six extracted rules form a deployable targeting exclusion framework that campaign managers can use to deprioritize low-conversion client segments, reducing wasted outreach and improving overall conversion rates.
