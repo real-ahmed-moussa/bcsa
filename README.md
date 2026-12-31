@@ -90,7 +90,7 @@ The rendered report opens as `analysis.html`. Results are reported as originally
  - **Rules generated:** 13 non-trivial rules at support ≥ 0.40 and confidence ≥ 0.80; 6 retained above the standardized lift threshold of 0.40.
  - **Strongest rule:** Married clients with no prior campaign contact → non-subscription (standardized lift = 0.602), the clearest single exclusion signal.
  - **Key predictors:** Marital status appears in the top three rules; prior contact count (`Prev_Contacts=0`), contact method, and loan status contribute signal in combination rules.
- - **Non-predictive variables:** Job type, education level, contact month, and day of week produced no rules meeting the thresholds.
+ - **Variables without rules:** Job type, education level, contact month, and day of week produced no rules at these thresholds, because no single value covers 40% of clients. Month and job still matter: subscription runs from 6.5% (May) to 50.7% (March), and from 7.0% (blue-collar) to 30.2% (students).
 
 ## 📝 License
 This project is shared for portfolio purposes only and may not be used for commercial purposes without permission.

@@ -273,7 +273,7 @@ The Apriori algorithm generated 13 rules at the specified thresholds. After filt
 
 The strongest rule — married clients with no prior campaign contacts (standardized lift = 0.602) — is the clearest exclusion signal. Marital status appears in the top three rules; it is the most actionable single-variable predictor. Prior contact count (`Prev_Contacts=0`) amplifies non-subscription signals in combination rules, which aligns with the intuition that clients who have never been contacted and did not subscribe before are unlikely to convert. Contact method (telephone vs. cellular) and loan status contribute moderate signal in lower-ranked rules.
 
-Job type, education level, contact month, and day of week produced no rules meeting the thresholds, indicating these variables carry no predictive value beyond the base non-subscription rate at this support level.
+Job type, education level, contact month, and day of week produced no rules meeting the thresholds, because no single value covers 40% of clients. They can still be predictive: the subscription rate runs from 6.5% in May to 50.7% in March, and from 7.0% for blue-collar workers to 30.2% for students.
 
 ```{r fig-rule-scatter}
 rules_df <- as(sort(fit_main, by = "slift"), "data.frame")
@@ -322,5 +322,5 @@ save_fig("04_top-rules-lift.png")
 - The Apriori algorithm extracted **13 association rules** linking client attributes to term deposit subscription outcomes at support ≥ 0.40 and confidence ≥ 0.80.
 - After filtering by standardized lift > 0.40, **6 actionable rules** remain — all predicting non-subscription (`Has_Subscribed=no`).
 - **Marital status** is the strongest single predictor: married clients appear in the top three rules, and the highest-ranked rule (married + no prior contacts, std. lift = 0.602) is the clearest exclusion signal.
-- **Prior contact count**, **contact method**, and **loan status** contribute meaningful signal in multi-variable rules; job type, education, contact month, and day of week are non-predictive at these thresholds.
+- **Prior contact count**, **contact method**, and **loan status** contribute meaningful signal in multi-variable rules; job type, education, contact month, and day of week produced no rules at these thresholds.
 - The six extracted rules form a deployable targeting exclusion framework that campaign managers can use to deprioritize low-conversion client segments, reducing wasted outreach and improving overall conversion rates.
